@@ -1,0 +1,288 @@
+services:
+  # --- REVERSE PROXY & SÉCURITÉ ---
+  traefik:
+    image: traefik:v2.11
+    container_name: traefik
+    restart: unless-stopped
+    networks:
+      - traefik_network
+    environment:
+      - DOCKER_API_VERSION=1.44
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      # --- HTTP -> HTTPS ---
+      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entryPoint.scheme=https"
+      # --- PLUGIN CROWDSEC (CORRECTION DU NOM DU MODULE) ---
+      # Attention à l'ordre des mots ici, c'est crucial :
+      - "--experimental.plugins.crowdsec.modulename=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"
+      - "--experimental.plugins.crowdsec.version=v1.3.3"
+      # -----------------------------------------------------
+      - "--certificatesresolvers.myresolver.acme.tlschallenge=true"
+      - "--certificatesresolvers.myresolver.acme.email=alexis.tassion@gmail.com"
+      - "--certificatesresolvers.myresolver.acme.storage=/letsencrypt/acme.json"
+      - "--accesslog=true"
+      - "--accesslog.filepath=/var/log/traefik/access.log"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "./letsencrypt:/letsencrypt"
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      - "./crowdsec/logs:/var/log/traefik:ro"
+    labels:
+      - "traefik.enable=true"
+      # --- DÉFINITION DU MIDDLEWARE ---
+      - "traefik.http.middlewares.crowdsec.plugin.crowdsec.enabled=true"
+      - "traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdseclapiurl=http://crowdsec:8080"
+      - "traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdseclapikey=${CROWDSEC_BOUNCER_KEY}"
+      - "traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdsecmode=stream"
+
+  # --- CROWDSEC ---
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    container_name: crowdsec
+    restart: unless-stopped
+    networks:
+      - traefik_network
+    environment:
+      - COLLECTION=crowdsecurity/traefik crowdsecurity/http-crawlers
+    volumes:
+      - ./crowdsec/config:/etc/crowdsec
+      - ./crowdsec/data:/var/lib/crowdsec/data
+      - ./crowdsec/logs:/var/log/traefik:ro
+      - /var/log/auth.log:/var/log/auth.log:ro
+    labels:
+      - "traefik.enable=false"
+      - "traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdsecmode=live"
+      - "traefik.http.middlewares.crowdsec.plugin.crowdsec.httpTimeout=3000" # Augmente à 3 secondes
+
+  # --- IA OLLAMA ---
+  ollama:
+    image: ollama/ollama:${OLLAMA_DOCKER_TAG-latest}
+    container_name: ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    networks:
+      - traefik_network
+    volumes:
+      - ollama_root_disk:/root/.ollama
+      - /home/ubuntu/workspace:/root/workspace
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ollama.rule=Host(`ola.ledomaine.com`)"
+      - "traefik.http.routers.ollama.entrypoints=websecure"
+      - "traefik.http.routers.ollama.tls.certresolver=myresolver"
+      - "traefik.http.services.ollama.loadbalancer.server.port=11434"
+      - "traefik.http.routers.ollama.middlewares=crowdsec@docker,auth-ollama"
+      - "traefik.http.middlewares.auth-ollama.basicauth.users=${OLLAMA_USERS}"
+
+  # --- WEB UI ---
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:${WEBUI_DOCKER_TAG-main}
+    container_name: open-webui
+    restart: unless-stopped
+    networks:
+      - traefik_network
+    volumes:
+      - open-webui:/app/backend/data
+      - /home/ubuntu/workspace/:/app/workspace/
+    depends_on:
+      - ollama
+    environment:
+      - 'OLLAMA_BASE_URL=http://ollama:11434'
+      - 'WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}'
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.webui.rule=Host(`webui.ledomaine.com`)"
+      - "traefik.http.routers.webui.entrypoints=websecure"
+      - "traefik.http.routers.webui.tls.certresolver=myresolver"
+      - "traefik.http.services.webui.loadbalancer.server.port=8080"
+      - "traefik.http.routers.webui.middlewares=crowdsec@docker"
+
+
+        #  pipelines:
+        #    image: ghcr.io/open-webui/pipelines:${WEBUI_DOCKER_TAG-main}
+        #    volumes:
+        #      - ./pipelines:/app/pipelines
+        #    restart: always
+        #    environment:
+        #      - PIPELINES_API_KEY=${PIPELINES_API_KEY}
+        #    networks:
+        #      - traefik_network
+
+
+  # --- VS CODE ---
+  vscode:
+    image: codercom/code-server:latest
+    container_name: vscode
+    restart: unless-stopped
+    #  ports:
+    # - "8081:8080"
+    networks:
+      - traefik_network
+    user: "1000:1000"
+    environment:
+      - PASSWORD=${VSCODE_PASSWORD}
+      - DEFAULT_WORKSPACE=/home/coder/project
+      - DOCKER_USER=$USER
+    volumes:
+      - /home/ubuntu/workspace/vscode/:/home/coder/project
+      - "$PWD/.config:/home/coder/.config"
+      - ./vscode_config:/home/coder/.local/share/code-server
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.vscode.rule=Host(`code.ledomaine.com`)"
+      - "traefik.http.routers.vscode.entrypoints=websecure"
+      - "traefik.http.routers.vscode.tls.certresolver=myresolver"
+      - "traefik.http.services.vscode.loadbalancer.server.port=8080"
+      - "traefik.http.routers.vscode.middlewares=crowdsec@docker"
+
+
+# --- GUACAMOLE ---
+# Do
+# source .env
+# docker run --rm guacamole/guacamole /opt/guacamole/bin/initdb.sh --mysql > initdb.sql
+# docker exec -i guacamole_db mysql --user ${MYSQL_USER}  --password=${MYSQL_PASSWORD} guacamole_db < initdb.sql
+  guacamole_db:
+    container_name: guacamole_db
+    hostname: guacamole_db
+    image: mariadb:10.11
+    restart: always
+    ports:
+      - "3306:3306"
+    volumes:
+        - ./guacamole_db:/var/lib/mysql
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD}
+    expose:
+        - 3306
+    networks:
+      - traefik_network
+
+
+  guacd:
+    image: guacamole/guacd:1.5.0
+    container_name: guacd
+    restart: unless-stopped
+    volumes:
+      - ./guacd_drive:/drive:rw
+      - ./guacd_record:/record:rw
+    networks:
+      - traefik_network
+    labels:
+      - "traefik.enable=false"
+    expose:
+      - 4822
+
+
+  guacamole:
+    image: guacamole/guacamole:1.5.0
+    container_name: guacamole
+    restart: unless-stopped
+    networks:
+      - traefik_network
+    depends_on:
+      - guacamole_db
+      - guacd
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.guacamole.rule=Host(`guaca.ledomaine.com`)"
+      - "traefik.http.routers.guacamole.entrypoints=websecure"
+      - "traefik.http.routers.guacamole.tls.certresolver=myresolver"
+      - "traefik.http.services.guacamole.loadbalancer.server.port=8080"
+      - "traefik.http.routers.guacamole.middlewares=crowdsec@docker"
+
+    links:
+      - guacd
+    environment:
+      WEBAPP_CONTEXT: ROOT
+      GUACD_HOSTNAME: guacd
+      MYSQL_HOSTNAME: guacamole_db
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+# --- AUTOMATISATION N8N ---
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    networks:
+      - traefik_network
+    environment:
+      - N8N_HOST=n8n.ledomaine.com
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - NODE_ENV=production
+      - WEBHOOK_URL=https://d8d.ledomaine.com/
+      - GENERIC_TIMEZONE=Europe/Paris
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - /home/ubuntu/workspace:/root/workspace:ro # Optionnel : pour que n8n puisse lire vos fichiers
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.n8n.rule=Host(`d8d.ledomaine.com`)"
+      - "traefik.http.routers.n8n.entrypoints=websecure"
+      - "traefik.http.routers.n8n.tls.certresolver=myresolver"
+      - "traefik.http.services.n8n.loadbalancer.server.port=5678"
+      - "traefik.http.routers.n8n.middlewares=crowdsec@docker"
+
+
+  openclaw:
+    image: ghcr.io/openclaw/openclaw:latest # Vérifiez le tag exact sur le repo officiel
+    container_name: openclaw-local
+    ports:
+      - "3000:3000"
+      - "${OPENCLAW_GATEWAY_PORT:-18789}:18789"
+      - "${OPENCLAW_BRIDGE_PORT:-18790}:18790"
+    environment:
+      # Configuration pour pointer vers Ollama
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - DEFAULT_MODEL=llama3 # Ou le modèle de votre choix déjà téléchargé
+      # Désactive les clés API externes si vous restez en pur local
+      - ENABLE_LOCAL_MODELS=true
+      - OLLAMA_HOST="ollama:11434"
+      - OLLAMA_URL="ollama:11434"
+      - OLLAMA_API_BASE="http://ollama:11434"
+      - OLLAMA_API_KEY="none"
+      - DEFAULT_MODEL="qwen2.5:14b"
+      - OLLAMA_MODEL="qwen2.5:14b"
+      - HOME="/home/node"
+    volumes:
+      - ./openclaw_config_dir:/home/node/.openclaw
+      - ./openclaw_workspace:/home/node/.openclaw/workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.n8n.rule=Host(`openc.ledomaine.com`)"
+      - "traefik.http.routers.n8n.entrypoints=websecure"
+      - "traefik.http.routers.n8n.tls.certresolver=myresolver"
+        #      - "traefik.http.services.n8n.loadbalancer.server.port=3000"
+      - "traefik.http.services.n8n.loadbalancer.server.port=18789"
+      - "traefik.http.routers.n8n.middlewares=crowdsec@docker"
+
+
+
+networks:
+  traefik_network:
+    driver: bridge
+
+volumes:
+  open-webui: {}
+  letsencrypt: {}
+  n8n_data: {}
+  ollama_root_disk:
+    driver: local
+    driver_opts:
+      type: 'none'
+      o: 'bind'
+      device: '/opt/diskmodel'

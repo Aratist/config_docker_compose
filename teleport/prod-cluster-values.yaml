@@ -1,0 +1,5 @@
+roles: kube
+authToken: 11611090919c018a2855b0c181c1cf28
+proxyAddr: teleport.ledomaine.com:443
+kubeClusterName: clusteralex
+teleportVersionOverride: 10.2.1

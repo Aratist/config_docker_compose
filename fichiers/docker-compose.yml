@@ -1,0 +1,28 @@
+# version: '3.7'
+services:
+  cells:
+    image: pydio/cells:latest
+    container_name: cells
+    restart: unless-stopped
+    ports: ["8880:8080"]
+    volumes:
+      #      - /srv/appdata/jellyfin/movies:/var/cells/movies
+      - pydio_cellsdir:/var/cells
+      - pydio_data:/var/cells/data
+      - /srv/appdata/jellyfin/:/media/films
+    env_file: .env
+
+  mysql:
+    image: mysql:8
+    restart: unless-stopped
+    ports: ["8881:3306"]
+    container_name: mysql_pydio
+    command: [mysqld, --character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci]
+    volumes:
+      - pydio_mysqldata:/var/lib/mysql
+    env_file: .env
+
+volumes:
+  pydio_data:
+  pydio_cellsdir:
+  pydio_mysqldata:

@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  filebrowser:
+    # Utilise l'image officielle filebrowser/filebrowser
+    image: filebrowser/filebrowser
+    
+    # Redémarre toujours le conteneur en cas d'arrêt
+    restart: always 
+    
+    # Mappe le port 8080 de l'hôte au port 80 du conteneur
+    ports:
+      - "8334:80"
+      
+    # Définit les volumes persistants
+    volumes:
+      # Stockage des données (fichiers que vous voulez gérer)
+      #      - filebrowser_data:/srv
+      - /srv/appdata/jellyfin/movies/Last:/srv
+      # Emplacement de la base de données de FileBrowser (utilisateurs, sessions, etc.)
+      - filebrowser_database:/database
+      # Emplacement des fichiers de configuration spécifiques à FileBrowser
+      - filebrowser_config:/config
+
+# Déclaration des volumes nommés pour la persistance des données
+volumes:
+  filebrowser_data:
+  filebrowser_database:
+  filebrowser_config:
